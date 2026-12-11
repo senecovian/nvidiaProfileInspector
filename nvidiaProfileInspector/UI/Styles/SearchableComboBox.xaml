@@ -111,6 +111,7 @@
                             Focusable="False"
                             IsOpen="{TemplateBinding IsDropDownOpen}"
                             Placement="Bottom"
+                            PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
                             PopupAnimation="{DynamicResource SearchableComboBoxPopupAnimation}"
                             VerticalOffset="2">
                             <Grid
@@ -289,6 +290,7 @@
                             Focusable="False"
                             IsOpen="{TemplateBinding IsDropDownOpen}"
                             Placement="Bottom"
+                            PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
                             PopupAnimation="{DynamicResource SearchableComboBoxPopupAnimation}"
                             VerticalOffset="4">
                             <Grid

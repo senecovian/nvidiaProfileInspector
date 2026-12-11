@@ -1,3 +1,4 @@
+using nvidiaProfileInspector.Native.WINAPI;
 using nvidiaProfileInspector.UI.ViewModels;
 using System;
 using System.Collections;
@@ -5,7 +6,9 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -18,6 +21,9 @@ namespace nvidiaProfileInspector.UI.Controls
         private bool _allowFocusOnItems;
         private int _navigationVersion;
         private object _pendingSelectedItem;
+        private Window _dropDownOwner;
+        private HwndSource _dropDownSource;
+        private int _dropDownVersion;
 
         public event EventHandler DeferredSelectionCommitted;
 
@@ -89,12 +95,17 @@ namespace nvidiaProfileInspector.UI.Controls
 
         public override void OnApplyTemplate()
         {
+            if (_searchTextBox != null && IsDropDownOpen)
+                CloseDropDown();
+
             base.OnApplyTemplate();
             IsTextSearchEnabled = false;
             DropDownOpened -= SearchableComboBox_DropDownOpened;
             DropDownOpened += SearchableComboBox_DropDownOpened;
             DropDownClosed -= SearchableComboBox_DropDownClosed;
             DropDownClosed += SearchableComboBox_DropDownClosed;
+            Unloaded -= SearchableComboBox_Unloaded;
+            Unloaded += SearchableComboBox_Unloaded;
             AttachSearchTextBox();
             SyncDisplayedText();
         }
@@ -217,6 +228,8 @@ namespace nvidiaProfileInspector.UI.Controls
 
         private void SearchableComboBox_DropDownClosed(object? sender, EventArgs e)
         {
+            _dropDownVersion++;
+            DetachDropDownOwner();
             // Reset the search state so the next use (possibly on another setting row)
             // always starts with the full, unfiltered value list.
             FilterText = string.Empty;
@@ -228,18 +241,97 @@ namespace nvidiaProfileInspector.UI.Controls
             FilterText = string.Empty;
             InvalidatePendingNavigation();
             AttachSearchTextBox();
-            if (_searchTextBox != null)
+            AttachDropDownOwner();
+
+            var dropDownVersion = ++_dropDownVersion;
+            var searchTextBox = _searchTextBox;
+            if (searchTextBox == null)
+                return;
+
+            await Task.Delay(50);
+            await Dispatcher.InvokeAsync(() =>
             {
-                await Dispatcher.InvokeAsync(async () =>
-                {
-                    await Task.Delay(50);
-                    _searchTextBox.CaptureMouse();
-                    _searchTextBox.Focus();
-                    _searchTextBox.SelectAll();
-                    if (Mouse.Captured == _searchTextBox)
-                        _searchTextBox.ReleaseMouseCapture();
-                }, DispatcherPriority.Input);
+                if (dropDownVersion != _dropDownVersion || !IsDropDownOpen || !IsLoaded
+                    || !ReferenceEquals(searchTextBox, _searchTextBox))
+                    return;
+
+                searchTextBox.CaptureMouse();
+                searchTextBox.Focus();
+                searchTextBox.SelectAll();
+                if (Mouse.Captured == searchTextBox)
+                    searchTextBox.ReleaseMouseCapture();
+            }, DispatcherPriority.Input);
+        }
+
+        private void AttachDropDownOwner()
+        {
+            DetachDropDownOwner();
+            _dropDownOwner = Window.GetWindow(this);
+            if (_dropDownOwner == null)
+                return;
+
+            _dropDownOwner.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(DropDownOwner_PreviewMouseDown), true);
+            _dropDownOwner.LocationChanged += DropDownOwner_BoundsChanged;
+            _dropDownOwner.SizeChanged += DropDownOwner_BoundsChanged;
+            _dropDownOwner.StateChanged += DropDownOwner_BoundsChanged;
+
+            _dropDownSource = PresentationSource.FromVisual(_dropDownOwner) as HwndSource;
+            _dropDownSource?.AddHook(DropDownOwner_WndProc);
+        }
+
+        private void DetachDropDownOwner()
+        {
+            if (_dropDownSource != null)
+            {
+                if (!_dropDownSource.IsDisposed)
+                    _dropDownSource.RemoveHook(DropDownOwner_WndProc);
+                _dropDownSource = null;
             }
+
+            if (_dropDownOwner == null)
+                return;
+
+            _dropDownOwner.RemoveHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(DropDownOwner_PreviewMouseDown));
+            _dropDownOwner.LocationChanged -= DropDownOwner_BoundsChanged;
+            _dropDownOwner.SizeChanged -= DropDownOwner_BoundsChanged;
+            _dropDownOwner.StateChanged -= DropDownOwner_BoundsChanged;
+            _dropDownOwner = null;
+        }
+
+        private void DropDownOwner_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (IsMouseOver || (GetTemplateChild("Popup") is Popup popup && popup.Child?.IsMouseOver == true))
+                return;
+
+            CloseDropDown();
+        }
+
+        private void DropDownOwner_BoundsChanged(object sender, EventArgs e)
+        {
+            CloseDropDown();
+        }
+
+        private IntPtr DropDownOwner_WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == MessageHelper.WM_NCLBUTTONDOWN
+                || msg == MessageHelper.WM_NCRBUTTONDOWN
+                || msg == MessageHelper.WM_NCMBUTTONDOWN
+                || msg == MessageHelper.WM_ENTERSIZEMOVE)
+                CloseDropDown();
+
+            return IntPtr.Zero;
+        }
+
+        private void SearchableComboBox_Unloaded(object sender, RoutedEventArgs e)
+        {
+            CloseDropDown();
+            DetachDropDownOwner();
+        }
+
+        private void CloseDropDown()
+        {
+            if (IsDropDownOpen)
+                SetCurrentValue(IsDropDownOpenProperty, false);
         }
 
         private void AttachSearchTextBox()
